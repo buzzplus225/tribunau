@@ -1,0 +1,45 @@
+site:
+  name: "Tribuna"
+  url: "https://tribuna.com/fr/blogs/"
+  rss_title: "Flux RSS - Blogs Tribuna"
+  rss_description: "Derniers articles des blogs football sur Tribuna.com"
+
+xpath:
+  # Conteneur principal de l'article (cible les divs contenant un lien vers un blog)
+  post_container: |
+    //div[.//a[contains(@href, '/fr/blogs/') and not(contains(@href, 'profile')) and not(contains(@href, '/page')) and not(contains(@href, 'tags'))]]
+
+  # Titre : texte du lien principal vers l'article
+  title: |
+    .//a[contains(@href, '/fr/blogs/') and not(contains(@href, 'profile')) and not(contains(@href, '/page')) and not(contains(@href, 'tags'))]/text()
+
+  # URL de l'article
+  url: |
+    .//a[contains(@href, '/fr/blogs/') and not(contains(@href, 'profile')) and not(contains(@href, '/page'))]/@href
+
+  # Description : paragraphe avec du texte significatif (20-300 caractères)
+  description: |
+    .//p[normalize-space() and string-length(normalize-space()) > 20 and string-length(normalize-space()) < 300]/text()
+
+  # Image : gestion du lazy-loading (@data-src en fallback)
+  image: |
+    .//img[contains(@src, 'pictures.tribuna.com')]/@src | .//img[contains(@data-src, 'pictures.tribuna.com')]/@data-src
+
+  # Temps de publication : cible les spans contenant "Aujourd'hui", "Hier" ou "il y a"
+  pub_time: |
+    .//span[contains(., 'Aujourd') or contains(., 'Hier') or contains(., 'il y a')] | .//time
+
+  # Vues/Commentaires : cible les spans avec des classes de compteurs
+  views: |
+    .//span[contains(@class, 'count') or contains(@class, 'views') or contains(@class, 'stats')]/text()
+
+  # Commentaires (si séparé des vues)
+  comments: |
+    .//span[contains(@class, 'comments')]/text()
+
+options:
+  base_url: "https://tribuna.com"
+  time_relative: true
+  max_items: 25
+  encoding: "utf-8"
+  user_agent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
