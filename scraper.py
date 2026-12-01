@@ -11,15 +11,19 @@ def load_config():
         return yaml.safe_load(f)
 
 def extract_text(element, xpath_expr, default=""):
-    """Extrait le texte d'un élément via XPath et nettoie les espaces"""
+    """Extrait le texte d'un élément via XPath et nettoie les espaces blancs"""
     results = element.xpath(xpath_expr)
     if results:
-        text = " ".join(results[0].split())
-        return text.strip()
+        # Si le résultat est un élément lxml, on extrait tout son texte concaténé
+        if hasattr(results[0], 'text_content'):
+            text = results[0].text_content()
+        else:
+            text = str(results[0])
+        return " ".join(text.split()).strip()
     return default
 
 def extract_attribute(element, xpath_expr, attr, base_url="", default=""):
-    """Extrait un attribut et gère les URLs relatives"""
+    """Extrait un attribut d'un élément via XPath et gère les URLs relatives"""
     results = element.xpath(xpath_expr)
     if results:
         value = results[0].strip()
@@ -30,17 +34,12 @@ def extract_attribute(element, xpath_expr, attr, base_url="", default=""):
     return default
 
 def parse_relative_time(time_str):
-    """
-    Convertit les formats de temps de Tribuna :
-    - "Aujourd'hui, 09:26" → datetime du jour à 09:26
-    - "Hier, 17:49" → datetime d'hier à 17:49
-    - "il y a 32 minutes" → datetime actuelle - 32 minutes
-    """
+    """Convertit les formats de temps de Tribuna en datetime consciente du fuseau horaire"""
     time_str = time_str.strip()
     now = datetime.now(timezone.utc)
     
     # Format "Aujourd'hui, HH:MM"
-    if "Aujourd'hui" in time_str or "Aujourd" in time_str:
+    if "Aujourd" in time_str:
         match = re.search(r'(\d{1,2}):(\d{2})', time_str)
         if match:
             hour, minute = int(match.group(1)), int(match.group(2))
@@ -66,14 +65,10 @@ def parse_relative_time(time_str):
         match = re.search(pattern, time_str, re.IGNORECASE)
         if match:
             value = int(match.group(1))
-            if unit == 'minutes':
-                return now - timedelta(minutes=value)
-            elif unit == 'hours':
-                return now - timedelta(hours=value)
-            elif unit == 'days':
-                return now - timedelta(days=value)
-            elif unit == 'weeks':
-                return now - timedelta(weeks=value)
+            if unit == 'minutes': return now - timedelta(minutes=value)
+            elif unit == 'hours': return now - timedelta(hours=value)
+            elif unit == 'days': return now - timedelta(days=value)
+            elif unit == 'weeks': return now - timedelta(weeks=value)
     
     return now
 
@@ -81,14 +76,32 @@ def scrape_articles(config):
     """Scrape les articles selon la configuration XPath"""
     url = config['site']['url']
     base_url = config['options'].get('base_url', '')
-    headers = {
-        'User-Agent': config['options'].get('user_agent', 'Mozilla/5.0')
-    }
     
-    response = requests.get(url, headers=headers, timeout=30)
-    response.encoding = config['options'].get('encoding', 'utf-8')
-    response.raise_for_status()
+    # Utilisation d'une session pour imiter un navigateur réel et gérer les cookies WAF
+    session = requests.Session()
+    session.headers.update({
+        'User-Agent': config['options'].get('user_agent', 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36'),
+        'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.7',
+        'Accept-Language': 'fr-FR,fr;q=0.9,en-US;q=0.8,en;q=0.7',
+        'Accept-Encoding': 'gzip, deflate, br',
+        'Connection': 'keep-alive',
+        'Upgrade-Insecure-Requests': '1',
+        'Sec-Fetch-Dest': 'document',
+        'Sec-Fetch-Mode': 'navigate',
+        'Sec-Fetch-Site': 'none',
+        'Sec-Fetch-User': '?1',
+        'Cache-Control': 'max-age=0'
+    })
     
+    try:
+        response = session.get(url, timeout=30)
+        response.raise_for_status()
+    except requests.exceptions.HTTPError as e:
+        print(f"❌ Erreur HTTP: {e}")
+        print(f"Code de statut: {response.status_code}")
+        print("💡 Astuce : Si le 403 persiste, le WAF du site bloque activement les IPs de GitHub Actions.")
+        raise
+
     tree = html.fromstring(response.content)
     posts = tree.xpath(config['xpath']['post_container'])
     
@@ -114,7 +127,7 @@ def scrape_articles(config):
         except Exception as e:
             print(f"⚠️ Erreur sur un article: {e}")
             continue
-    
+            
     return articles
 
 def generate_rss(articles, config):
@@ -134,7 +147,6 @@ def generate_rss(articles, config):
         fe.pubDate(article['pub_date'])
         fe.guid(article['url'], permalink=True)
         
-        # Construction du contenu HTML enrichi
         content = f"<p>{article['description']}</p>"
         if article['image']:
             content += f'<p><img src="{article["image"]}" alt="{article["title"]}" style="max-width:100%;" /></p>'
