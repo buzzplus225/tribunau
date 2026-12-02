@@ -1,10 +1,19 @@
 import os
 import re
 import yaml
-from lxml import html
+import requests
+from lxml import etree
 from feedgen.feed import FeedGenerator
-from datetime import datetime, timedelta, timezone
-from playwright.sync_api import sync_playwright, TimeoutError as PlaywrightTimeout
+from datetime import datetime, timezone
+
+
+SOURCE_NS = {
+    'rss': 'http://purl.org/rss/1.0/',
+    'content': 'http://purl.org/rss/1.0/modules/content/',
+    'dc': 'http://purl.org/dc/elements/1.1/',
+    'atom': 'http://www.w3.org/2005/Atom',
+    'media': 'http://search.yahoo.com/mrss/',
+}
 
 
 def load_config():
@@ -12,159 +21,93 @@ def load_config():
         return yaml.safe_load(f)
 
 
-def extract_text(element, xpath_expr, default=""):
-    results = element.xpath(xpath_expr)
-    if results:
-        if hasattr(results[0], 'text_content'):
-            text = results[0].text_content()
-        else:
-            text = str(results[0])
-        return " ".join(text.split()).strip()
-    return default
+def fetch_rss(url: str, user_agent: str, timeout: int = 30) -> bytes:
+    """Récupère le flux RSS source via requests."""
+    headers = {
+        "User-Agent": user_agent,
+        "Accept": "application/rss+xml, application/xml, text/xml, */*",
+    }
+    resp = requests.get(url, headers=headers, timeout=timeout)
+    resp.raise_for_status()
+    return resp.content
 
 
-def extract_attribute(element, xpath_expr, attr, base_url="", default=""):
-    results = element.xpath(xpath_expr)
-    if results:
-        value = results[0].strip() if hasattr(results[0], 'strip') else str(results[0]).strip()
-        if attr == "href" and not value.startswith(("http://", "https://")):
-            if base_url:
-                value = base_url + value if value.startswith('/') else base_url + '/' + value
-        return value
-    return default
-
-
-def parse_relative_time(time_str):
-    time_str = time_str.strip()
-    now = datetime.now(timezone.utc)
-
-    if "Aujourd" in time_str:
-        match = re.search(r'(\d{1,2}):(\d{2})', time_str)
-        if match:
-            hour, minute = int(match.group(1)), int(match.group(2))
-            return now.replace(hour=hour, minute=minute, second=0, microsecond=0)
-
-    if "Hier" in time_str:
-        match = re.search(r'(\d{1,2}):(\d{2})', time_str)
-        if match:
-            hour, minute = int(match.group(1)), int(match.group(2))
-            yesterday = now - timedelta(days=1)
-            return yesterday.replace(hour=hour, minute=minute, second=0, microsecond=0)
-
-    patterns = [
-        (r'il y a (\d+) minute', 'minutes'),
-        (r'il y a (\d+) heure', 'hours'),
-        (r'il y a (\d+) jour', 'days'),
-        (r'il y a (\d+) semaine', 'weeks'),
-    ]
-    for pattern, unit in patterns:
-        match = re.search(pattern, time_str, re.IGNORECASE)
-        if match:
-            value = int(match.group(1))
-            if unit == 'minutes': return now - timedelta(minutes=value)
-            elif unit == 'hours': return now - timedelta(hours=value)
-            elif unit == 'days': return now - timedelta(days=value)
-            elif unit == 'weeks': return now - timedelta(weeks=value)
-
-    return now
-
-
-def fetch_html(url: str, user_agent: str, timeout_ms: int = 60000) -> str:
-    """Récupère le HTML via un vrai navigateur Chromium (contourne le WAF)."""
-    with sync_playwright() as p:
-        browser = p.chromium.launch(
-            headless=True,
-            args=[
-                "--disable-blink-features=AutomationControlled",
-                "--no-sandbox",
-                "--disable-dev-shm-usage",
-                "--disable-gpu",
-            ],
-        )
-        context = browser.new_context(
-            user_agent=user_agent,
-            locale="fr-FR",
-            timezone_id="Europe/Paris",
-            viewport={"width": 1366, "height": 900},
-            java_script_enabled=True,
-        )
-        # Masque le flag navigator.webdriver (détection headless)
-        context.add_init_script(
-            "Object.defineProperty(navigator, 'webdriver', {get: () => undefined});"
-        )
-        page = context.new_page()
-
-        try:
-            page.goto(url, wait_until="domcontentloaded", timeout=timeout_ms)
-            # Attend que les cartes d'articles soient présentes (max 15s, non bloquant)
-            try:
-                page.wait_for_selector("article, div.post, div.card, div[class*='blog-item']", timeout=15000)
-            except PlaywrightTimeout:
-                print("⚠️ Timeout sur l'attente des cartes — on continue avec le DOM actuel.")
-            # Laisse le temps au lazy-loading (images) de se déclencher
-            page.wait_for_timeout(2000)
-            html_content = page.content()
-        finally:
-            browser.close()
-
-    return html_content
-
-
-def scrape_articles(config):
-    url = config['site']['url']
-    base_url = config['options'].get('base_url', '')
-    ua = config['options'].get('user_agent', 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) '
-                                                  'AppleWebKit/537.36 (KHTML, like Gecko) '
-                                                  'Chrome/124.0.0.0 Safari/537.36')
-
-    print(f"🌐 Chargement de {url} via Chromium...")
+def parse_date(date_str: str):
+    """Parse une date RSS (RFC 822) vers un datetime UTC."""
+    if not date_str:
+        return datetime.now(timezone.utc)
     try:
-        html_content = fetch_html(url, ua)
-    except PlaywrightTimeout as e:
-        print(f"❌ Timeout Playwright: {e}")
-        raise
-    except Exception as e:
-        print(f"❌ Erreur Playwright: {e}")
-        raise
+        from email.utils import parsedate_to_datetime
+        dt = parsedate_to_datetime(date_str)
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return dt.astimezone(timezone.utc)
+    except Exception:
+        return datetime.now(timezone.utc)
 
-    print(f"📄 HTML reçu ({len(html_content)} caractères)")
 
-    tree = html.fromstring(html_content)
-    posts = tree.xpath(config['xpath']['post_container'])
-    print(f"🔎 {len(posts)} conteneurs candidats trouvés")
+def extract_entries(xml_bytes: bytes):
+    """Extrait les items du flux RSS source."""
+    # On nettoie les namespaces pour simplifier les requêtes XPath
+    parser = etree.XMLParser(recover=True, huge_tree=True)
+    root = etree.fromstring(xml_bytes, parser=parser)
 
     articles = []
-    for post in posts[:config['options']['max_items']]:
-        try:
-            article = {
-                'title': extract_text(post, config['xpath']['title']),
-                'url': extract_attribute(post, config['xpath']['url'], 'href', base_url=base_url),
-                'image': extract_attribute(post, config['xpath']['image'], 'src', base_url=base_url),
-                'description': extract_text(post, config['xpath']['description']),
-                'pub_time': extract_text(post, config['xpath']['pub_time']),
-                'views': extract_text(post, config['xpath']['views'], '0'),
-                'comments': extract_text(post, config['xpath']['comments'], '0'),
-            }
+    # Les <item> sont dans le namespace RSS 1.0 (source Tribuna)
+    items = root.xpath('//item') or root.xpath('//rss:item', namespaces=SOURCE_NS)
 
-            if article['title'] and article['url']:
-                if config['options']['time_relative'] and article['pub_time']:
-                    article['pub_date'] = parse_relative_time(article['pub_time'])
-                else:
-                    article['pub_date'] = datetime.now(timezone.utc)
-                articles.append(article)
-                print(f"  ✓ {article['title'][:70]}")
-        except Exception as e:
-            print(f"⚠️ Erreur sur un article: {e}")
+    for item in items:
+        def get_text(tag, default=""):
+            nodes = item.xpath(f'./{tag}/text()')
+            if not nodes:
+                nodes = item.xpath(f'./{tag}')
+                if nodes and hasattr(nodes[0], 'text') and nodes[0].text:
+                    return " ".join(nodes[0].text.split()).strip()
+                return default
+            return " ".join(" ".join(nodes).split()).strip()
+
+        title = get_text('title')
+        link = get_text('link') or get_text('guid')
+        description = get_text('description')
+        pub_date_raw = get_text('pubDate')
+
+        if not title or not link:
             continue
 
-    print(f"✅ {len(articles)} articles retenus")
+        # Cherche une image : enclosure, media:content, ou <img> dans description
+        image = ""
+        enclosures = item.xpath('.//enclosure/@url')
+        if enclosures:
+            image = enclosures[0]
+        else:
+            media = item.xpath('.//media:content/@url', namespaces=SOURCE_NS)
+            if media:
+                image = media[0]
+            else:
+                m = re.search(r'<img[^>]+src=["\']([^"\']+)["\']', description or "")
+                if m:
+                    image = m.group(1)
+
+        # Catégories (tags)
+        categories = item.xpath('.//category/text()')
+        categories = [c.strip() for c in categories if c.strip()]
+
+        articles.append({
+            'title': title,
+            'url': link,
+            'description': description,
+            'image': image,
+            'pub_date': parse_date(pub_date_raw),
+            'categories': categories,
+        })
+
     return articles
 
 
 def generate_rss(articles, config):
     fg = FeedGenerator()
     fg.title(config['site']['rss_title'])
-    fg.link(href=config['site']['url'], rel='alternate')
+    fg.link(href=config['site']['source_rss'], rel='alternate')
     fg.link(href=os.environ.get('RSS_URL', 'https://buzzplus225.github.io/tribunau/feed.xml'), rel='self')
     fg.description(config['site']['rss_description'])
     fg.language('fr')
@@ -177,14 +120,15 @@ def generate_rss(articles, config):
         fe.pubDate(article['pub_date'])
         fe.guid(article['url'], permalink=True)
 
-        content = f"<p>{article['description']}</p>"
-        if article['image']:
-            content += f'<p><img src="{article["image"]}" alt="{article["title"]}" style="max-width:100%;" /></p>'
-        content += f"<p><small>👁️ {article['views']} vues | 💬 {article['comments']} commentaires</small></p>"
-        content += f'<p><a href="{article["url"]}">Lire l\'article complet →</a></p>'
+        content = article['description'] or ''
+        if article['image'] and article['image'] not in content:
+            content = f'<p><img src="{article["image"]}" alt="" style="max-width:100%;" /></p>' + content
 
         fe.description(content)
         fe.content(content, type='html')
+
+        for cat in article['categories']:
+            fe.category(term=cat)
 
     fg.rss_file('feed.xml')
     print(f"✅ Flux RSS généré avec {len(articles)} articles")
@@ -192,8 +136,23 @@ def generate_rss(articles, config):
 
 if __name__ == "__main__":
     config = load_config()
-    articles = scrape_articles(config)
-    if not articles:
-        print("❌ Aucun article récupéré — le flux ne sera pas régénéré pour éviter d'écraser feed.xml par du vide.")
+    source_url = config['site']['source_rss']
+    ua = config['options'].get('user_agent', 'Mozilla/5.0')
+
+    print(f"🌐 Récupération du flux source : {source_url}")
+    try:
+        xml_bytes = fetch_rss(source_url, ua)
+    except Exception as e:
+        print(f"❌ Erreur lors du téléchargement : {e}")
         raise SystemExit(1)
+
+    print(f"📄 Flux reçu ({len(xml_bytes)} octets)")
+
+    articles = extract_entries(xml_bytes)[:config['options']['max_items']]
+    print(f"🔎 {len(articles)} articles extraits")
+
+    if not articles:
+        print("❌ Aucun article récupéré — feed.xml ne sera pas écrasé.")
+        raise SystemExit(1)
+
     generate_rss(articles, config)
