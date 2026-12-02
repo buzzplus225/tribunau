@@ -1,45 +1,10 @@
 site:
   name: "Tribuna"
-  url: "https://tribuna.com/fr/blogs/"
-  rss_title: "Flux RSS - Blogs Tribuna"
-  rss_description: "Derniers articles des blogs football sur Tribuna.com"
-
-xpath:
-  # Conteneur principal de l'article
-  post_container: |
-    //article | //div[contains(@class, 'post') or contains(@class, 'blog-item') or contains(@class, 'card') or @itemtype='http://schema.org/BlogPosting']
-  
-  # Titre de l'article (cible l'élément <a> pour que extract_text puisse tout concaténer proprement)
-  title: |
-    .//a[contains(@href, '/fr/blogs/') and not(contains(@href, 'profile')) and not(contains(@href, '/page')) and not(contains(@href, 'tags'))]
-  
-  # URL de l'article
-  url: |
-    .//a[contains(@href, '/fr/blogs/') and not(contains(@href, 'profile')) and not(contains(@href, '/page'))]/@href
-  
-  # Description / résumé
-  description: |
-    .//p[normalize-space() and string-length(normalize-space()) > 20 and string-length(normalize-space()) < 300]
-  
-  # URL de l'image (avec fallback data-src pour le lazy-loading)
-  image: |
-    .//img[contains(@src, 'pictures.tribuna.com') or contains(@src, 'tribuna.com/image')]/@src | .//img[contains(@data-src, 'pictures.tribuna.com')]/@data-src
-  
-  # Temps de publication
-  pub_time: |
-    .//time | .//span[contains(., 'Aujourd') or contains(., 'Hier') or contains(., 'il y a')]
-  
-  # Nombre de lectures / vues
-  views: |
-    .//span[contains(@class, 'views') or contains(@class, 'stats') or contains(@class, 'count')]/text()
-  
-  # Nombre de commentaires
-  comments: |
-    .//span[contains(@class, 'comments')]/text() | .//a[contains(@class, 'comments')]/text()
+  source_rss: "https://rss.tribuna.com/fr/blogs/feed.xml"
+  rss_title: "Flux RSS - Blogs Tribuna (miroir)"
+  rss_description: "Derniers articles des blogs football sur Tribuna.com (miroir du flux officiel)"
 
 options:
-  base_url: "https://tribuna.com"
-  time_relative: true
   max_items: 25
   encoding: "utf-8"
   user_agent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
